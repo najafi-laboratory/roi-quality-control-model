@@ -1,21 +1,21 @@
 # ROI Quality Control Models
 
-This repository provides preprocessing, score-only inference, and fine-tuning code for Purkinje dendrite and PPC/VIS ROI quality-control models. Pretrained weights and imaging data are not included. Inference and fine-tuning require a compatible checkpoint.
+This repository provides preprocessing, training from scratch, ablation studies, score-only inference, and fine-tuning code for Purkinje dendrite and PPC/VIS ROI quality-control models. Pretrained weights and imaging data are not included. Inference and fine-tuning require a compatible checkpoint.
 
 ## Supported model profiles
 
 | Profile | Expected checkpoint location | Inputs | Default score thresholds |
 |---|---|---|---|
 | purkinje | weights/purkinje_all.pt | image + fluorescence/neuropil signals + 24 metrics | good >= 0.85; bad <= 0.15 |
-| ppc_vis | weights/ppc_vis_signal_metrics.pt | fluorescence/neuropil signals + 24 metrics | good >= 0.85; bad <= 0.15 |
+| ppc_vis_all | weights/ppc_vis_all.pt | image + fluorescence/neuropil signals + 24 metrics | good >= 0.85; bad <= 0.15 |
 
 Pretrained checkpoints are not included in this repository. The paths in profiles.json specify where compatible checkpoints should be placed:
 - weights/purkinje_all.pt
-- weights/ppc_vis_signal_metrics.pt
+- weights/ppc_vis_all.pt
 
 Alternatively, supply a compatible checkpoint using --checkpoint /path/to/model.pt. Checkpoints must contain the expected model weights, modality configuration, and metric normalization statistics. Arbitrary PyTorch checkpoints are not supported.
 
-Both models predict P(good ROI), not cell identity. Select the appropriate profile explicitly. There is no automatic classification into Purkinje versus PPC/VIS.
+All profiles predict P(good ROI), not cell identity. Select the appropriate profile explicitly. There is no automatic classification into Purkinje versus PPC/VIS.
 
 ## Installation and portability
 
@@ -79,7 +79,7 @@ The original suite2p/plane0/stat.npy is used to map QC rows back to original ROI
 
 The package does not run Suite2p, generate qc_results, process raw movies, or support every external layout accepted by the reviewer. Those adapters can be added separately. The checkpoint profile should only be used on compatible inputs.
 
-## Output consumed by roi-reviewer-demo
+## Output consumed by adROIt-qc
 
 The HDF5 score file contains:
 
@@ -124,6 +124,84 @@ The image division by 255 is retained intentionally for compatibility, even thou
 the preceding patch normalization already produces standardized values. Do not remove it for existing checkpoints without retraining and validating a new preprocessing version.
 
 PPC/VIS inference skips image-patch construction, but still uses the QC/original ROI identity information. Purkinje inference uses every branch.
+
+## Training from scratch and ablations
+
+Run `train.py` directly from the repository root. `run.py` continues to dispatch only inference and fine-tuning. Fresh training initializes a new ROI classifier rather than loading an existing ROI checkpoint. The image branch can still start from ImageNet weights; this differs from fine-tuning a previously trained ROI classifier.
+
+### Supply your own session split
+
+Create a JSON file outside or inside your checkout with whole-session paths:
+
+```json
+{
+  "train": ["/data/session_A", "/data/session_B"],
+  "validation": ["/data/session_C"],
+  "test": ["/data/session_D"]
+}
+```
+
+Replace these example paths with labeled sessions in the required input layout above. Relative paths resolve against the JSON file's directory. Sessions must be disjoint across splits, and both Good and Bad labels must be present in the training and validation sets. Unsure and unlabeled ROIs are excluded. Choose splits by session before training; no automatic 70/15/15 split is applied. The optional test list is reserved: the trainer never builds or evaluates its data. Study-specific split files and imaging data are not distributed here.
+
+### Commands
+
+```bash
+# Fresh PPC/VIS model
+python train.py --model ppc_vis --split-file /path/to/split.json \
+  --class-weight balanced --output /path/to/new_run
+
+# Fresh dendrite model with all three modalities
+python train.py --model purkinje --split-file /path/to/split.json \
+  --class-weight balanced --output /path/to/new_dendrite_run
+
+# All seven configurations, each trained independently
+python train.py --model ppc_vis --split-file /path/to/split.json \
+  --class-weight balanced --ablations --output /path/to/new_ablation_run
+```
+
+Configurations are `image`, `signal`, `metrics`, `image_signal`, `image_metrics`, `signal_metrics`, and `all`. `--ablations` with no names runs all seven; supply names to run a subset. `--config` and `--ablations` are mutually exclusive. All ablations share the same dataset, split and training-only metric normalization, with a fresh model initialization per configuration.
+
+### Loss and model selection
+
+Defaults: AdamW, learning rate 0.001, weight decay 0.0001, batch size 32, up to 25 epochs, early-stopping patience 5, seed 42. Metric normalization is fitted only on training ROIs. The image backbone follows the freezing convention described below; `--unfreeze-backbone` trains it fully. With `--image-init random`, the image backbone is trained fully.
+
+The default `--class-weight balanced` uses binary cross-entropy with logits and `pos_weight = training Bad / training Good` (Good is label 1). This balances the classes' aggregate loss contributions; when Good is the majority it downweights its contribution. `--class-weight none` uses unweighted BCE. No resampling is applied. Validation loss is always unweighted BCE; histories also include unweighted training BCE for comparison.
+
+The best checkpoint maximizes validation ROC-AUC, with lower validation loss breaking ties. Accuracy, precision, recall, F1 and confusion matrices use `--metric-threshold` (default 0.85); ROC-AUC uses continuous scores. This threshold is a configurable cutoff, not a calibrated probability guarantee or an optimized F2 threshold. Training metrics come from augmented training batches. Validation is used for selection, not independent final testing.
+
+### Outputs and restart support
+
+A single run saves `best_model.pt`, `last.pt`, `run_config.json`, `split.json`, `normalization.json`, `summary.json`, and per-epoch `history.csv`/`history.json`, plus `best_validation_predictions.npz`. Histories include loss, accuracy, precision, recall, F1, ROC-AUC, confusion matrices and epoch time. Prediction files contain labels, probabilities, session names and QC ROI indices (not original Suite2p indices). These training artifacts are distinct from the original-index HDF5 output generated by inference.
+
+Unless `--data-dir` is supplied, the run builds training/validation arrays under `dataset/`. Ablations create one subdirectory per configuration and update root-level `ablation_results.csv`/`.json` after each completed configuration, plus comparison and learning-curve plots. Completed results remain available if a later ablation is interrupted. No checkpoints or generated arrays are committed to Git.
+
+```bash
+# Reuse previously built arrays and load them into RAM once
+python train.py --model ppc_vis --split-file /path/to/split.json \
+  --ablations --data-dir /path/to/existing_run/dataset --load-in-ram \
+  --output /path/to/new_ablation_run --device cuda
+
+# Resume one interrupted run in place
+python train.py --model ppc_vis --split-file /path/to/split.json \
+  --resume /path/to/run/last.pt --load-in-ram --device cuda
+
+# Resume an ablation run; completed configurations are skipped
+python train.py --model ppc_vis --split-file /path/to/split.json \
+  --ablations --resume /path/to/ablation_run --load-in-ram --device cuda
+```
+
+On resume, retain the original model, configuration, split and optimization settings. `--epochs` is the total epoch target, not additional epochs. Resume restores optimizer and early-stopping state and, for new checkpoints, random-generator state. Dataset fingerprints are checked. RAM loading requires enough allocated host memory; `--device cuda` requires CUDA-enabled PyTorch and an allocated GPU. Run `python train.py --help` for all options.
+
+### Use a trained checkpoint for inference
+
+The inference profile must match the checkpoint's enabled branches. Use `ppc_vis_all` for all three PPC/VIS branches:
+
+```bash
+python run.py infer --model ppc_vis_all \
+  --checkpoint /path/to/new_all_run/best_model.pt --session /path/to/session
+```
+
+The `ppc_vis_all` profile is an architecture option, not a claim that its checkpoint has been distributed or selected as the final model. Other ablation architectures require a matching profile in `profiles.json`. Existing thresholds remain 0.85/0.15; select thresholds on validation data before final test evaluation and override them at inference as needed.
 
 ## Fine-tuning commands
 
@@ -215,14 +293,13 @@ Validation is used for selection and is not an independent final test.
 - checkpoints.py: profile-aware checkpoint loading.
 - sessions.py: label-free session features.
 - inference.py: score-only batched inference and original-index HDF5 export.
+- train.py: fresh training and modality ablations, with explicit session splits and resume support.
 - finetune.py: checkpoint-initialized single-model trainer.
 - run.py: standalone command dispatch.
 - profiles.json: model registry and fixed preprocessing.
 - weights/: user-provided compatible checkpoints; excluded from version control.
 
-The parent project's code is not imported. There is no ablation grid, hyperparameter search,
-calcium-transient validation, reviewer notebook, raw data, or legacy prediction output in this
-package. Those are separate workflows.
+The parent project's code is not imported. train.py supports modality ablations; automatic hyperparameter search, independent test evaluation, threshold optimization, raw data, and reviewer generation are separate workflows.
 
 
 ## Integration with roi-reviewer-demo
