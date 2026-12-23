@@ -111,7 +111,7 @@ def run(args):
         "epochs": args.epochs, "batch_size": args.batch_size, "lr": args.lr,
         "weight_decay": args.weight_decay, "patience": args.patience,
         "val_ratio": args.val_ratio, "seed": args.seed,
-        "metric_threshold": profile["good_threshold"],
+        "metric_threshold": (profile["good_threshold"] if profile["good_threshold"] is not None else 0.85),
         "normalization": "retained from initial trained checkpoint",
         "freeze_backbone": not args.unfreeze_backbone,
         "preprocessing": profile["preprocessing"],
@@ -153,9 +153,9 @@ def run(args):
     best_auc, best_loss, best_epoch, stale = -1.0, float("inf"), 0, 0
     history = []
     for epoch in range(1, args.epochs + 1):
-        training, _, _ = pass_epoch(model, train_loader, device, profile["good_threshold"],
+        training, _, _ = pass_epoch(model, train_loader, device, (profile["good_threshold"] if profile["good_threshold"] is not None else 0.85),
                                    state["config"], optimizer, not args.unfreeze_backbone)
-        validation, y, p = pass_epoch(model, val_loader, device, profile["good_threshold"], state["config"])
+        validation, y, p = pass_epoch(model, val_loader, device, (profile["good_threshold"] if profile["good_threshold"] is not None else 0.85), state["config"])
         row = {"epoch": epoch}
         for prefix, values in [("train", training), ("val", validation)]:
             for key, value in values.items():

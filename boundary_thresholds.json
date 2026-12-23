@@ -1,0 +1,14 @@
+{
+  "models": {
+    "purkinje": {
+      "good_threshold": null,
+      "bad_threshold": null,
+      "checkpoint_sha256": null
+    },
+    "ppc_vis": {
+      "good_threshold": null,
+      "bad_threshold": null,
+      "checkpoint_sha256": null
+    }
+  }
+}

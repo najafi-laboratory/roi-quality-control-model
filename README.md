@@ -1,13 +1,15 @@
 # ROI Quality Control Models
 
+[Quickstart: select cutoffs, evaluate, and score a session](QUICKSTART.md)
+
 This repository provides preprocessing, training from scratch, ablation studies, score-only inference, and fine-tuning code for Purkinje dendrite and PPC/VIS ROI quality-control models. Pretrained weights and imaging data are not included. Inference and fine-tuning require a compatible checkpoint.
 
 ## Supported model profiles
 
 | Profile | Expected checkpoint location | Inputs | Default score thresholds |
 |---|---|---|---|
-| purkinje | weights/purkinje_all.pt | image + fluorescence/neuropil signals + 24 metrics | good >= 0.85; bad <= 0.15 |
-| ppc_vis_all | weights/ppc_vis_all.pt | image + fluorescence/neuropil signals + 24 metrics | good >= 0.85; bad <= 0.15 |
+| purkinje | weights/purkinje_all.pt | image + fluorescence/neuropil signals + 24 metrics | Unset; supply both cutoffs |
+| ppc_vis | weights/ppc_vis_all.pt | image + fluorescence/neuropil signals + 24 metrics | Unset; supply both cutoffs |
 
 Pretrained checkpoints are not included in this repository. The paths in profiles.json specify where compatible checkpoints should be placed:
 - weights/purkinje_all.pt
@@ -31,17 +33,19 @@ The code is portable across machines. Session locations are supplied as command-
 
 ## Inference commands
 
-From any directory:
+From any directory, set BAD_CUTOFF and GOOD_CUTOFF to the values selected for your checkpoint:
 
     python /path/to/roi-qc-models/run.py infer \
       --model ppc_vis \
-      --session /path/to/session
+      --session /path/to/session \
+      --bad-threshold "$BAD_CUTOFF" --good-threshold "$GOOD_CUTOFF"
 
 For Purkinje dendrites:
 
     python /path/to/roi-qc-models/run.py infer \
       --model purkinje \
-      --session /path/to/session
+      --session /path/to/session \
+      --bad-threshold "$BAD_CUTOFF" --good-threshold "$GOOD_CUTOFF"
 
 
 Options:
@@ -50,8 +54,8 @@ Options:
     --output /path/to/output/roi_model_scores.h5
     --batch-size 32
     --device auto|cpu|cuda
-    --good-threshold 0.85
-    --bad-threshold 0.15
+    --good-threshold GOOD_CUTOFF
+    --bad-threshold BAD_CUTOFF
     --overwrite
 
 The default output is <session>/roi_model_scores.h5. Existing score files are not overwritten unless --overwrite is supplied. A custom output directory is useful if the input session is read-only. The file must be placed at the reviewer session root before building the interface.
@@ -194,14 +198,15 @@ On resume, retain the original model, configuration, split and optimization sett
 
 ### Use a trained checkpoint for inference
 
-The inference profile must match the checkpoint's enabled branches. Use `ppc_vis_all` for all three PPC/VIS branches:
+The inference profile must match the checkpoint's enabled branches. Use `ppc_vis` for all three PPC/VIS branches:
 
 ```bash
-python run.py infer --model ppc_vis_all \
-  --checkpoint /path/to/new_all_run/best_model.pt --session /path/to/session
+python run.py infer --model ppc_vis \
+  --checkpoint /path/to/new_all_run/best_model.pt --session /path/to/session \
+      --bad-threshold "$BAD_CUTOFF" --good-threshold "$GOOD_CUTOFF"
 ```
 
-The `ppc_vis_all` profile is an architecture option, not a claim that its checkpoint has been distributed or selected as the final model. Other ablation architectures require a matching profile in `profiles.json`. Existing thresholds remain 0.85/0.15; select thresholds on validation data before final test evaluation and override them at inference as needed.
+The `ppc_vis` profile is an architecture option, not a claim that its checkpoint has been distributed or selected as the final model. Other ablation architectures require a matching profile in `profiles.json`. Deployment cutoffs are unset. See [threshold selection and evaluation](QUICKSTART.md).
 
 ## Fine-tuning commands
 
@@ -299,7 +304,7 @@ Validation is used for selection and is not an independent final test.
 - profiles.json: model registry and fixed preprocessing.
 - weights/: user-provided compatible checkpoints; excluded from version control.
 
-The parent project's code is not imported. train.py supports modality ablations; automatic hyperparameter search, independent test evaluation, threshold optimization, raw data, and reviewer generation are separate workflows.
+The parent project's code is not imported. train.py supports modality ablations; automatic hyperparameter search, raw data, and reviewer generation are separate workflows. See the quickstart for threshold selection and reserved test evaluation.
 
 
 ## Integration with roi-reviewer-demo
